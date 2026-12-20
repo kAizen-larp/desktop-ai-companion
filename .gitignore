@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+voice_model/
+*_memory.json
+*_crash.log
+reference.*
+character_new/
+clips_raw/
