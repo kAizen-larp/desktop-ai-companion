@@ -1,0 +1,13 @@
+google-genai
+anthropic
+faster-whisper
+sounddevice
+numpy
+opencv-python
+edge-tts
+pygame
+pillow
+python-dotenv
+mss
+kokoro-onnx
+soundfile
