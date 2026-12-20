@@ -6,9 +6,9 @@ Most AI assistants sit in a text box and wait. They can't see that it's 3 AM, no
 
 This project is an **embodied, emotionally aware AI companion**. She lives in a small floating window on your desktop and shares the room with you. She listens all the time, sees through the webcam, reads how you feel, decides for herself when to talk, and answers out loud in an expressive voice. Her face and body react to her own emotions. It all runs on an ordinary laptop with **no GPU**, using free tools.
 
-![Default character in three moods](docs/preview.png)
+![The character in three moods](docs/preview.png)
 
-*The repo ships with an original placeholder cartoon character. You can drop in your own art (see [Character art](#character-art)).*
+*Her art is swappable: drop in your own character frames (see [Character art](#character-art)).*
 
 ---
 
