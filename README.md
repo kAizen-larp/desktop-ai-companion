@@ -16,12 +16,13 @@ This project is an **embodied, emotionally aware AI companion**. She lives in a 
 
 1. **Always-on listening.** A streaming microphone pipeline with adaptive voice-activity detection and on-device speech recognition ([faster-whisper](https://github.com/SYSTRAN/faster-whisper), int8 on CPU). It also has echo suppression (she mutes herself while speaking) and filters out speech recognition hallucinations.
 2. **Deciding when to speak.** A multimodal LLM gets what it overheard, a live webcam frame and its memory. It then chooses whether to reply, stay quiet, or check in on its own. There are no fixed command words: "go to sleep", "let me focus" or calling her over all work in your own words.
-3. **Reading emotion.** She reads your mood from your words and from vocal cues such as loudness and speech rate, and adjusts her tone to match.
-4. **Low latency.** Replies stream sentence by sentence, and the next sentence is synthesized while the current one plays. First words come in about **1.5–3 s** on a CPU-only laptop.
+3. **Reading emotion.** She reads your mood from your words, from vocal cues such as loudness and speech rate, and **from your face**: a face detector ([YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)) and an emotion model ([FER+](https://github.com/onnx/models/tree/main/validated/vision/body_analysis/emotion_ferplus)) run locally on the CPU every 1.5 s. If you look stressed, sad, surprised or happy for a while, she reacts on her own, before you say anything (with cooldowns so she doesn't nag).
+4. **Low latency.** Speech is transcribed phrase by phrase *while you are still talking*, the LLM runs with minimal thinking, the fastest model is picked by a startup speed test (and swapped out if it gets slow), her voice starts on the first few words instead of the first full sentence, and common openers ("Wait, what?", "Oh my god,") are pre-voiced. Measured on a CPU-only laptop: speech-to-text after you stop talking went from 1.85 s to 0.92 s.
 5. **Expressive voice.** An offline neural TTS ([Kokoro](https://github.com/thewh1teagle/kokoro-onnx)) with emotion-specific pacing, pitch, pauses and laughter. Microsoft Edge voices are a fallback.
-6. **Embodiment.** An emotion-driven animation engine: spring-physics head motion, perspective "3D" turns, crossfaded expressions and blinking, and mood-specific body language with some randomness. It can also play short video clips, with mouth motion gated by voice energy.
-7. **Long-term memory.** Persistent and local. She remembers what matters to you across days.
-8. **Proactive.** Every so often she speaks up by herself to nudge you to drink water, cheer you on, or tease you for being on your phone. She respects "don't disturb".
+6. **Emotions that change mid-reply.** A reply can carry several mood tags (`[teasing] Oh so NOW you remember me? [shy] ...okay fine, I missed you too.`), and her face switches between sentences. The personality is written to be warm and varied: sincere apologies, shyness, worry, pride, not constant sarcasm.
+7. **Embodiment.** An emotion-driven animation engine: spring-physics head motion, perspective "3D" turns, crossfaded expressions and blinking, and mood-specific body language with some randomness. It can also play short video clips, with mouth motion gated by voice energy.
+8. **Long-term memory.** Persistent and local. She remembers what matters to you across days.
+9. **Proactive.** Every so often she speaks up by herself to nudge you to drink water, cheer you on, or tease you for being on your phone. She respects "don't disturb".
 
 ## How it works
 
@@ -82,6 +83,8 @@ The window looks in `character/` for frames named `<mood>_<frame>.png`:
 
 If a mood is missing, the app uses the neutral frames instead. `make_character.py` can generate a full set from one reference image with Gemini's image model.
 
+`make_mood_loops.py` turns those stills into short reaction loops for free, with no video model: affine head motion with springs, crossfades, and procedural face touches (image warps that lift eyebrows or pull down mouth corners, a drawn wink, closed-eye blink frames from inpainting, tears, blush and sparkles).
+
 ## Tools in this repo
 
 | File | Purpose |
@@ -89,6 +92,7 @@ If a mood is missing, the app uses the neutral frames instead. `make_character.p
 | `companion.py` | The app |
 | `make_character.py` | Generate character frames from a reference image |
 | `make_clips.py` | Generate short video clips (Veo, needs access) |
+| `make_mood_loops.py` | Make free reaction loops (sad, sleepy, annoyed, surprised, excited, teasing) from the stills |
 | `voice_samples.py` | Listen to voices and pick one |
 | `diag.py` | Check the camera, mic, speech recognition, LLM and TTS one by one |
 
@@ -100,6 +104,9 @@ Python · Tkinter · Pillow · OpenCV · sounddevice · NumPy · faster-whisper 
 
 - **Crash hunting:** the process died silently about 9 s after starting. The cause turned out to be the audio-listener object being garbage-collected while its PortAudio stream was still running. Faulthandler logging and component-by-component diagnostics found it.
 - **Stable springs:** the head-motion springs use substeps, clamps and a NaN guard, so frame-time spikes can't blow up the animation.
+- **Hung requests:** an API call that never returned left her silent with no error. Every LLM call now has a timeout, and network and rate-limit errors are retried or reported.
+- **Blinks that weren't:** several moods had "blink" frames that were byte-for-byte copies of the open-eye frame. They're now generated by inpainting the eyes and drawing closed lids.
+- **Demo recorder:** creating `record.flag` makes the app record exactly what the window shows plus her voice, for clean demo videos.
 - **Live reload:** the app watches its own source file and restarts itself when it changes, and logs crashes to a file.
 
 ## Research behind the ideas
@@ -112,6 +119,8 @@ Python · Tkinter · Pillow · OpenCV · sounddevice · NumPy · faster-whisper 
 
 ## Roadmap
 
+- [x] Reading facial expressions
+- [x] All moods animated
 - [ ] Real lip-sync
 - [ ] A stronger speech-emotion model
 - [ ] Cross-platform window (macOS / Linux)

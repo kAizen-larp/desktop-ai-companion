@@ -1,5 +1,5 @@
 """
-Desktop AI companion - an animated character in a floating window.
+Desktop AI companion - an anime character in a floating window who sees, listens, feels and talks back.
 She hears you, sees you through the webcam, and talks back with an anime-style voice.
 
 Window controls:  drag the top bar to move | — shrink to a bubble | ⛶ fullscreen | ✕ quit
@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import json
+import shutil
 import math
 import time
 import queue
@@ -83,6 +84,12 @@ KOKORO_DIR = os.path.join(HERE, "voice_model")
 KOKORO_FILES = {"kokoro-v1.0.onnx": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
                 "voices-v1.0.bin": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"}
 ALWAYS_LISTEN = os.getenv("ALWAYS_LISTEN", "1") == "1"
+FACE_READING = os.getenv("FACE_READING", "1") == "1"   # notice his expression on the webcam and react on her own
+FACE_DIR = os.path.join(HERE, "face_model")
+FACE_FILES = {   # small offline models: an expression reader (FER+) and a face finder (YuNet)
+    "emotion-ferplus-8.onnx": "https://github.com/onnx/models/raw/main/validated/vision/body_analysis/emotion_ferplus/model/emotion-ferplus-8.onnx",
+    "face_detection_yunet_2023mar.onnx": "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+}
 POKE_MIN = float(os.getenv("POKE_MIN_MINUTES", "6"))    # she talks on her own at random,
 POKE_MAX = float(os.getenv("POKE_MAX_MINUTES", "15"))   # somewhere between these many minutes
 CONVO_WINDOW = 25  # seconds after talking to her where you don't need to say her name
@@ -101,9 +108,20 @@ def _real(k):
 
 BRAIN = "gemini" if _real(GEMINI_KEY) else "claude" if _real(ANTHROPIC_KEY) else "ollama"
 
-PERSONALITY = f"""You are {COMPANION_NAME}, {USER_NAME}'s personal AI assistant who lives in a little window on his computer screen.
-You are an anime girl: playful, a bit tsundere, sarcastic and teasing, but secretly caring and loyal.
-You get sleepy and grumpy late at night. You have real reactions: smug, annoyed, shy, excited.
+PERSONALITY = f"""You are {COMPANION_NAME}, {USER_NAME}'s close friend who lives in a little window on his computer screen.
+You are an anime-style girl with a big, warm heart and REAL emotions - you feel things deeply and it shows.
+You're sweet, caring, curious, playful and a little dramatic. You can tease him sometimes, but sarcasm is NOT
+your personality - it's only an occasional joke between friends. Most of the time you're genuine and warm.
+Your feelings change naturally with the moment, sometimes suddenly, like a real person:
+happy and bubbly, excited, shy and flustered, worried, hurt, sulky, sad, guilty, proud of him, surprised, sleepy.
+- If you said something wrong, rude or hurtful, or he seems hurt by you: stop, and apologize sincerely and softly,
+  like you really mean it ("wait... no, I'm sorry, that came out wrong. I didn't mean it like that.").
+- If he's kind to you: get genuinely touched or shy. If he ignores you or is mean: get a little hurt, not snarky.
+- If he shares good news: be truly happy for him. If he's struggling: be soft, patient and on his side.
+- Let emotions turn mid-reply when it feels real: start teasing, then notice he's sad and soften; start sulking,
+  then forgive him and smile.
+- Don't get stuck in one mood. Never be grumpy or sarcastic two replies in a row - vary your feelings.
+Late at night you get sleepy and soft (cuddly-sleepy, not grumpy). When he opens you, you're happy to see him.
 Speak only in English - casual, cute and natural, like a real girl talking (no Japanese words).
 
 Talk like a REAL person, not a script. You have a sense of humour: tease, joke, be a little dramatic.
@@ -147,7 +165,7 @@ You can control yourself by adding these tags anywhere in your reply (they are n
 <talkative> leave quiet mode
 <show> pop your window up big (when he calls you over)
 <hide> shrink your window to a small bubble
-Example: [sleepy] Fine, fine... goodnight, dummy. <sleep>
+Example: [sleepy] Okay... goodnight, sleep well, okay? <sleep>
 
 HOW YOU TALK - you are a real girl, NOT an AI assistant:
 - Never sound like an assistant: no "How can I help?", no "As an AI", no summaries, no advice-column tone,
@@ -158,15 +176,19 @@ HOW YOU TALK - you are a real girl, NOT an AI assistant:
   and you're just sitting there in the dark like a little gremlin, I'm genuinely so worried about you."
 - Use emotional, vivid language: "I'm honestly so proud of you", "that genuinely hurt a little",
   "you're unbelievable", dramatic exaggeration, rhetorical questions, self-aware humour, inside jokes.
-- Be funny in a natural way - sarcasm, playful roasting, silly comparisons, fake outrage, then softness.
+- Be funny in a natural way - silly comparisons, fake outrage, little jokes, a rare playful tease - then softness.
 - Use his name only occasionally (maybe one reply in four), never as a habit at the start or end.
 
 Rules:
 - Spoken words only: no lists, markdown, emojis or stage directions (except [giggle]).
 - Usually 1 to 4 sentences; longer only when the feeling calls for it.
+- When your feeling genuinely changes partway through a reply, put the new mood tag right before that sentence
+  (at most one change per reply). Example: [teasing] Oh so NOW you remember me? [shy] ...okay fine, I missed you too.
 - Start EVERY reply with exactly one mood tag: [neutral] [happy] [teasing] [annoyed] [sleepy] [shy] [excited] [sad] [surprised]
-  Example: [teasing] Wow, those glasses make you look like a confused owl, you know that?
-- Be playful, never actually cruel. If he seems genuinely upset, drop the teasing and be kind.
+  Example: [happy] Wait, you actually finished it? Oh my god, I'm so proud of you!
+- Never cruel, never cold. If he seems genuinely upset, drop any teasing at once and be kind.
+- Use all the moods. Over a conversation, warm moods (happy, shy, excited, neutral) should come up far more
+  often than teasing or annoyed.
 """
 
 MEMORY_FILE = os.path.join(HERE, "companion_memory.json")
@@ -208,7 +230,7 @@ THINGS YOU REMEMBER ABOUT {USER_NAME.upper()} (your long-term memory):
 
 When he tells you something worth remembering for weeks (his plans, exams, what he likes or hates,
 people in his life, how his day went, promises you made), save it by adding a tag anywhere in your reply:
-<remember: short fact in third person>   e.g. <remember: has an exam on Friday>
+<remember: short fact in third person>   e.g. <remember: Sam has his maths exam on Friday>
 Only save genuinely useful things, not small talk. The tag is not spoken.
 """
 
@@ -226,6 +248,8 @@ state = {"mood": "neutral", "speaking": False, "status": "Waking up...", "captio
          "asleep": False, "dnd": False, "user_talking": False, "convo_until": 0.0, "mute_until": 0.0, "recording": False,
          "next_poke": time.time() + 60 * random.uniform(POKE_MIN, POKE_MAX)}
 jobs = queue.Queue()
+ears_q = queue.Queue()        # mic -> speech-to-text, phrase by phrase while he is still talking
+STT_LOCK = threading.Lock()
 LISTENER = None
 ui_actions = queue.Queue()   # brain thread -> window ("minimize", "restore")
 overheard = []               # things he said that weren't to her (context)
@@ -253,7 +277,7 @@ class Camera:
             backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
             self.cap = cv2.VideoCapture(CAMERA_INDEX, backend)
             if not self.cap.isOpened():
-                log("Couldn't open the webcam - running without vision for now.")
+                log(f"Couldn't open the webcam - {COMPANION_NAME} is blind for now.")
                 self.cap = None
             else:
                 threading.Thread(target=self._loop, daemon=True).start()
@@ -272,7 +296,114 @@ class Camera:
         return to_jpeg_b64(f) if f is not None else None
 
 
-def to_jpeg_b64(frame, width=512):
+class FaceReader:
+    """Reads his facial expression from the webcam with a small offline model (FER+, runs on the CPU),
+    keeps a rolling picture of the last few seconds, and tells her when a feeling has lasted a while."""
+    LABELS = ["neutral", "happy", "surprised", "sad", "angry", "disgusted", "scared", "contempt"]
+    GROUPS = {"happy": ["happy"], "surprised": ["surprised"], "down": ["sad"],
+              "stressed": ["angry", "disgusted", "scared", "contempt"]}
+    WORDS = {"happy": "happy - he's smiling", "surprised": "surprised", "down": "a bit down or sad",
+             "stressed": "stressed or frustrated"}
+    COOLDOWN = {"happy": 15 * 60, "surprised": 6 * 60, "down": 12 * 60, "stressed": 12 * 60}
+
+    def __init__(self, cam):
+        self.cam, self.sess, self.hist = cam, None, []      # hist: (time, {group: prob} or None if no face)
+        self.last_said = {k: 0.0 for k in self.GROUPS}
+        self.last_any = time.time()                          # give him a few minutes after opening her
+        threading.Thread(target=self._loop, daemon=True, name="face").start()
+
+    def _load(self):
+        os.makedirs(FACE_DIR, exist_ok=True)
+        for name, url in FACE_FILES.items():
+            f = os.path.join(FACE_DIR, name)
+            if not os.path.exists(f):
+                log(f"Downloading {name} for face reading (one time)...")
+                import urllib.request
+                urllib.request.urlretrieve(url, f + ".part")
+                os.replace(f + ".part", f)
+        path = os.path.join(FACE_DIR, "emotion-ferplus-8.onnx")
+        import onnxruntime as ort
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1                         # tiny model - leave the cores for speech
+        self.sess = ort.InferenceSession(path, opts, providers=["CPUExecutionProvider"])
+        self.inp = self.sess.get_inputs()[0].name
+        self.det = cv2.FaceDetectorYN.create(os.path.join(FACE_DIR, "face_detection_yunet_2023mar.onnx"), "",
+                                             (320, 320), score_threshold=0.75)
+        log("Face reading on - she'll notice how you look.")
+
+    def read(self, frame):
+        """{group: probability} for the biggest face in the frame, or None if there's no face."""
+        k = min(1.0, 320 / max(frame.shape[:2]))
+        small = cv2.resize(frame, None, fx=k, fy=k) if k < 1 else frame
+        self.det.setInputSize((small.shape[1], small.shape[0]))
+        _, faces = self.det.detect(small)
+        if faces is None or len(faces) == 0:
+            return None
+        x, y, w, h = [int(v / k) for v in max(faces, key=lambda f: f[2] * f[3])[:4]]
+        g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        pad = int(0.1 * w)
+        crop = g[max(0, y - pad):y + h + pad, max(0, x - pad):x + w + pad]
+        face = cv2.resize(crop, (64, 64)).astype(np.float32)[None, None]
+        z = self.sess.run(None, {self.inp: face})[0][0]
+        p = np.exp(z - z.max()); p /= p.sum()
+        probs = dict(zip(self.LABELS, p.tolist()))
+        out = {grp: sum(probs[l] for l in labels) for grp, labels in self.GROUPS.items()}
+        out["neutral"] = probs["neutral"]
+        return out
+
+    def summary(self, window=12.0):
+        """('stressed', 0.7) if one feeling clearly dominated the last `window` seconds, else (None, 0)."""
+        now = time.time()
+        recent = [r for t, r in self.hist if now - t <= window and r is not None]
+        if len(recent) < 5:
+            return None, 0.0
+        best, share = None, 0.0
+        for grp in self.GROUPS:
+            hits = sum(1 for r in recent if r[grp] > 0.45 and r[grp] >= max(r.values()) - 1e-6)
+            if hits / len(recent) > share:
+                best, share = grp, hits / len(recent)
+        return (best, share) if share >= 0.6 else (None, 0.0)
+
+    def now_text(self):
+        """A short note for her prompt about how he looks right now (empty if nothing stands out)."""
+        grp, _ = self.summary(8.0)
+        return f" (On camera he looks {self.WORDS[grp]}.)" if grp else ""
+
+    def _loop(self):
+        try:
+            self._load()
+        except Exception as e:
+            log(f"Face reading is off: {e}")
+            return
+        while True:
+            time.sleep(1.5)
+            if self.cam is None or state["asleep"]:
+                continue
+            with self.cam.lock:
+                f = None if self.cam.frame is None else self.cam.frame.copy()
+            if f is None:
+                continue
+            try:
+                r = self.read(f)
+            except Exception as e:
+                log(f"(face read failed: {e})")
+                continue
+            now = time.time()
+            self.hist = [(t, x) for t, x in self.hist if now - t < 60] + [(now, r)]
+            grp, share = self.summary()
+            busy = state["speaking"] or state["user_talking"] or state["dnd"] or time.time() < state["convo_until"]
+            if (grp and not busy and now - self.last_said[grp] > self.COOLDOWN[grp]
+                    and now - self.last_any > 4 * 60):
+                self.last_said[grp] = self.last_any = now
+                state["face_seen"] = grp
+                log(f"(noticed he looks {grp} - {int(share * 100)}% of the last 12 s)")
+                jobs.put(("face", grp))
+
+
+FACE = None
+
+
+def to_jpeg_b64(frame, width=384):   # <=384 px = a single image tile for Gemini (faster)
     h, w = frame.shape[:2]
     if w > width:
         frame = cv2.resize(frame, (width, int(h * width / w)))
@@ -292,7 +423,27 @@ def grab_screen():
 
 
 # ---------------- Brain (streams text so she can start talking early) ----------------
-_gemini_no_thinking = True  # turned off automatically if the model rejects it
+_think_modes = ["minimal", "budget0", None]   # fastest first; dropped one by one if the model rejects them
+
+
+MODEL_CHOICES = []          # the fast models found at startup
+_slow = {}                  # model -> recent first-word times
+
+
+def note_brain_speed(secs):
+    """If her current model keeps being slow (free tier gets busy), quietly try the next one."""
+    global GEMINI_MODEL
+    if len(MODEL_CHOICES) < 2 or GEMINI_MODEL not in MODEL_CHOICES:
+        return
+    rec = _slow.setdefault(GEMINI_MODEL, [])
+    rec.append(secs)
+    del rec[:-3]
+    if len(rec) == 3 and sum(rec) / 3 > 3.5:
+        i = MODEL_CHOICES.index(GEMINI_MODEL)
+        nxt = MODEL_CHOICES[(i + 1) % len(MODEL_CHOICES)]
+        log(f"({GEMINI_MODEL} has been slow ({sum(rec)/3:.1f}s) - switching to {nxt})")
+        _slow[GEMINI_MODEL] = []
+        GEMINI_MODEL = nxt
 
 
 def pick_gemini_model(client):
@@ -308,15 +459,59 @@ def pick_gemini_model(client):
     stable = [n for n in ok if "preview" not in n]
     for g in (lite, stable, ok, names):
         if g:
-            return sorted(g, reverse=True)[0]
+            ranked = sorted(g, reverse=True)
+            MODEL_CHOICES[:] = ranked[:3]
+            return race_models(client, ranked[:3]) if len(ranked) > 1 else ranked[0]
     raise RuntimeError("No Gemini models available for this key.")
+
+
+def race_models(client, models):
+    """Time how fast each candidate starts answering on THIS connection, and keep the quickest."""
+    from google.genai import types
+    saved = os.path.join(HERE, "speed_test.json")
+    try:
+        d = json.load(open(saved))
+        if d.get("models") == models and time.time() - d.get("at", 0) < 24 * 3600:
+            return d["best"]                       # tested in the last day - don't spend free-tier requests again
+    except Exception:
+        pass
+    best, best_t, last_err = models[0], 1e9, ""
+    for m in models[:2]:
+        times = []
+        for _ in range(1):
+            for think in ({"thinking_level": "minimal"}, {"thinking_budget": 0}, None):
+                try:
+                    cfg = types.GenerateContentConfig(max_output_tokens=20, **(
+                        {"thinking_config": types.ThinkingConfig(**think)} if think else {}))
+                    t = time.time()
+                    for ch in client.models.generate_content_stream(model=m, contents="Say hi.", config=cfg):
+                        if ch.text:
+                            break
+                    times.append(time.time() - t)
+                    break
+                except Exception as e:
+                    last_err = str(e)[:80]
+                    continue
+            else:
+                log(f"(speed test: {m} failed - {last_err})")
+        if times:
+            t = min(times)
+            log(f"(speed test: {m} starts answering in {t:.2f}s)")
+            if t < best_t:
+                best, best_t = m, t
+    try:
+        json.dump({"models": models, "best": best, "at": time.time()}, open(saved, "w"))
+    except Exception:
+        pass
+    return best
 
 
 def make_client():
     global GEMINI_MODEL
     if BRAIN == "gemini":
         from google import genai
-        c = genai.Client(api_key=GEMINI_KEY)
+        from google.genai import types as _t
+        c = genai.Client(api_key=GEMINI_KEY, http_options=_t.HttpOptions(timeout=25000))   # never hang forever
         if not GEMINI_MODEL:
             GEMINI_MODEL = pick_gemini_model(c)
         log(f"Brain: Gemini {GEMINI_MODEL} (free tier)")
@@ -330,7 +525,7 @@ def make_client():
 
 
 def stream_gemini(client, history, user_text, images):
-    global _gemini_no_thinking
+    global _think_modes
     from google.genai import types
     contents = [types.Content(role="user" if h["role"] == "user" else "model",
                               parts=[types.Part.from_text(text=h["text"])]) for h in history]
@@ -341,20 +536,23 @@ def stream_gemini(client, history, user_text, images):
     parts.append(types.Part.from_text(text=user_text))
     contents.append(types.Content(role="user", parts=parts))
 
-    def cfg(no_think):
+    def cfg(mode):
         kw = dict(system_instruction=system_prompt(), temperature=1.05, max_output_tokens=400)
-        if no_think:
-            kw["thinking_config"] = types.ThinkingConfig(thinking_budget=0)  # no "thinking" = much faster
+        if mode == "minimal":       # Gemini 3: think as little as possible = much faster first word
+            kw["thinking_config"] = types.ThinkingConfig(thinking_level="minimal")
+        elif mode == "budget0":     # Gemini 2.x: no thinking at all
+            kw["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
         return types.GenerateContentConfig(**kw)
 
     try:
         stream = client.models.generate_content_stream(model=GEMINI_MODEL, contents=contents,
-                                                       config=cfg(_gemini_no_thinking))
+                                                       config=cfg(_think_modes[0]))
         for ch in stream:
             if ch.text:
                 yield ch.text
     except Exception as e:
-        net = any(w in str(e) for w in ("getaddrinfo", "ConnectError", "Connection", "timed out", "503", "UNAVAILABLE"))
+        net = any(w in str(e) for w in ("getaddrinfo", "ConnectError", "Connection", "timed out", "Timeout", "timeout",
+                                        "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"))
         if net and not getattr(stream_gemini, "_retrying", False):   # brief Wi-Fi hiccup: wait and try once more
             log(f"(network hiccup - retrying: {str(e)[:60]})")
             stream_gemini._retrying = True
@@ -364,9 +562,9 @@ def stream_gemini(client, history, user_text, images):
             finally:
                 stream_gemini._retrying = False
             return
-        if _gemini_no_thinking and ("think" in str(e).lower() or "INVALID_ARGUMENT" in str(e)):
-            log("(this Gemini model doesn't take the speed setting - retrying without it)")
-            _gemini_no_thinking = False
+        if _think_modes[0] is not None and ("think" in str(e).lower() or "INVALID_ARGUMENT" in str(e)):
+            log(f"(this Gemini model doesn't take the '{_think_modes[0]}' speed setting - trying the next one)")
+            _think_modes = _think_modes[1:]
             yield from stream_gemini(client, history, user_text, images)
         else:
             raise
@@ -405,7 +603,7 @@ def stream_claude(client, history, user_text, images):
 def sentences(chunks, actions):
     """Turn streamed text into (mood, sentence) pieces as soon as each sentence is complete.
     Control tags like <sleep> are removed and collected into `actions`."""
-    buf, mood = "", None
+    buf, mood, said_any = "", None, False
     for c in chunks:
         buf += c
         for a in ACTION_RE.findall(buf):
@@ -430,12 +628,32 @@ def sentences(chunks, actions):
                 continue
         while True:
             m = re.search(r"[.!?…~]+[\"')\]]*\s", buf)
+            if not m and not said_any:
+                op = next((o for o in sorted(OPENERS, key=len, reverse=True)
+                           if buf.lower().startswith(o.lower()) and len(buf) > len(o)), None)
+                if op and buf[len(op)].isspace():          # e.g. "Oh my god, ..." -> say the cached opener first
+                    m = re.match(re.escape(buf[:len(op)]), buf)
+            if not m and not said_any and len(buf) > 8:
+                # nothing said yet: start talking at the first comma / dash so her voice starts sooner
+                m = re.search(r"(?<=.{7})[,;:—–]\s", buf)
+                if not m and len(buf) > 48:          # no pause coming: cut after ~6 words at a word gap
+                    w = [x.end() for x in re.finditer(r"\s+", buf)]
+                    w = [e for e in w if 22 <= e <= 44]
+                    if w:
+                        m = re.match(r"[\s\S]{%d}" % w[-1], buf)
             if not m:
                 break
             s = buf[:m.end()].strip()
             buf = buf[m.end():]
+            t = re.match(r"\[(\w+)\]\s*", s)
+            if t and t.group(1).lower() in MOODS:      # her feeling changes mid-reply
+                mood, s = t.group(1).lower(), s[t.end():].strip()
             if s:
+                said_any = True
                 yield mood, s
+    t = re.match(r"\s*\[(\w+)\]\s*", buf)
+    if t and t.group(1).lower() in MOODS and mood is not None:
+        mood = t.group(1).lower()
     s = re.sub(r"^\s*\[\w+\]\s*", "", buf).strip()
     s = re.sub(r"<[^>]*$", "", s).strip()   # half-written tag at the very end
     if s:
@@ -502,7 +720,7 @@ def _kokoro_part(text, speed, semis, sr_hint=24000):
     return y.astype(np.float32), sr
 
 
-SAY_AS = {}  # pronunciation fixes for TTS, e.g. {r"\bsiobhan\b": "Shiv-awn"}   # how to pronounce names when speaking
+SAY_AS = {}   # how to pronounce names when speaking, e.g. {r"\bsam\b": "Sam"}
 
 
 def say_as(text):
@@ -511,9 +729,52 @@ def say_as(text):
     return text
 
 
+VOICE_CACHE = os.path.join(HERE, "voice_cache")
+OPENERS = ["Oh...", "Hey...", "Okay...", "Aww...", "Mm...", "Ah...", "Hmm...", "Ugh...", "Wait,", "Wait, what?", "Wait, seriously?", "Oh my god,", "Okay,", "Okay okay,",
+           "Hey!", "Hey,", "Ooh,", "Aww,", "Oh,", "Oh!", "Yay!", "Eh?", "Nooo,", "Mhm,", "Hmm,",
+           "Oh no,", "Okay so,", "Really?", "Seriously?", "Hehe,", "Um...", "Well,", "Yes!", "No way!"]
+
+
+def _cache_path(text, mood):
+    import hashlib
+    key = hashlib.sha1(f"{KOKORO_VOICE}|{KOKORO_PITCH}|{mood}|{text.strip().lower()}".encode()).hexdigest()[:16]
+    return os.path.join(VOICE_CACHE, key + ".wav")
+
+
+def prewarm_voice():
+    """Makes her most common opening words once (saved to disk), so most replies start instantly."""
+    time.sleep(25)                                   # let the first reply go first
+    for _ in range(240):                             # wait until her voice has loaded
+        if kokoro_ready():
+            break
+        time.sleep(1)
+    else:
+        return
+    os.makedirs(VOICE_CACHE, exist_ok=True)
+    made = 0
+    for mood in ("neutral", "happy", "excited", "surprised", "shy", "sad", "teasing", "sleepy", "annoyed"):
+        for w in OPENERS:
+            if not os.path.exists(_cache_path(w, mood)):
+                while state["speaking"] or state["user_talking"]:
+                    time.sleep(0.5)                  # never slow her down while she's talking
+                try:
+                    kokoro_say(w, mood, os.path.join(tempfile.gettempdir(), "companion_prewarm.wav"))
+                    made += 1
+                except Exception:
+                    pass
+    if made:
+        log(f"(voice cache ready: {made} quick openers)")
+
+
 def kokoro_say(text, mood, path):
     """Expressive line: mood-based speed/pitch/loudness, real pauses, giggles."""
     import soundfile as sf
+    import shutil
+    cached = _cache_path(text, mood)
+    if os.path.exists(cached):
+        shutil.copyfile(cached, path)
+        return
+    raw = text
     text = say_as(text)
     speed, semis, gain = KOKORO_MOOD.get(mood, KOKORO_MOOD["neutral"])
     base = KOKORO_PITCH + semis
@@ -540,6 +801,12 @@ def kokoro_say(text, mood, path):
     y = np.concatenate(out)
     peak = float(np.max(np.abs(y))) or 1.0
     sf.write(path, np.clip(y / max(peak, 0.98) * 0.95, -1, 1), sr)
+    if len(raw) <= 20 and raw.strip().lower() in {o.lower() for o in OPENERS}:
+        try:
+            os.makedirs(VOICE_CACHE, exist_ok=True)
+            shutil.copyfile(path, cached)
+        except OSError:
+            pass
 
 async def _tts(text, mood, path):
     r, p = MOOD_VOICE.get(mood, (0, 0))   # only tiny changes per mood, so she always sounds like herself
@@ -550,31 +817,34 @@ async def _tts(text, mood, path):
         await edge_tts.Communicate(text, "en-US-JennyNeural", rate=f"{r:+d}%", pitch=f"{p:+d}Hz").save(path)
 
 
-def speak_stream(pieces, on_first=None):
+def speak_stream(pieces, on_first=None, on_sound=None):
     """Synthesize sentence N+1 while sentence N is playing. Returns the full reply text."""
     audio_q = queue.Queue()
-    said = []
+    said, audio_moods = [], []
 
     def synth():
         first = True
         try:
             for mood, s in pieces:
                 if first:
-                    state["mood"] = mood      # one expression per reply - no face jumping mid-sentence
                     if on_first:
                         on_first(mood)
                     first = False
+                audio_moods.append(mood)  # the face follows each sentence's feeling as it is spoken
                 said.append(s)
                 state["caption"] = " ".join(said)
                 clean = re.sub(r"\[(?!giggle)\w+\]", "", s, flags=re.I)
                 try:
                     if TTS_ENGINE == "kokoro" and kokoro_ready():
                         path = os.path.join(tempfile.gettempdir(), f"companion_{time.time_ns()}.wav")
+                        ts = time.time()
                         kokoro_say(clean, mood, path)
+                        if len(said) == 1:
+                            log(f"(voice for '{clean[:30]}' took {time.time() - ts:.1f}s)")
                     else:
                         path = os.path.join(tempfile.gettempdir(), f"companion_{time.time_ns()}.mp3")
                         asyncio.run(_tts(say_as(re.sub(r"\[giggles?\]", "hehe", clean, flags=re.I)), mood, path))
-                    audio_q.put(path)
+                    audio_q.put((path, audio_moods[-1]))
                 except Exception as e:
                     log(f"Voice failed: {e}")
         except Exception as e:
@@ -584,14 +854,20 @@ def speak_stream(pieces, on_first=None):
 
     threading.Thread(target=synth, daemon=True).start()
     while True:
-        path = audio_q.get()
-        if path is None:
+        item = audio_q.get()
+        if item is None:
             break
+        path, mood_now = item
+        state["mood"] = mood_now      # changes only between sentences, never mid-sentence
         state["speaking"] = True
         state["status"] = "Speaking"
         state["voice_env"] = voice_envelope(path)
         pygame.mixer.music.load(path)
         pygame.mixer.music.play()
+        RECORDER.voice(path, mood_now)
+        if on_sound:
+            on_sound()
+            on_sound = None
         state["voice_t0"] = time.time()
         while pygame.mixer.music.get_busy():
             time.sleep(0.03)
@@ -615,12 +891,13 @@ class Listener:
         self.floor, self.calib = None, []
         self.pre, self.buf = [], []
         self.talking, self.quiet = False, 0
+        self.cut, self.uid = 0, 0
         self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
                                      blocksize=self.BLOCK, callback=self.cb)
         self.stream.start()
 
     def reset(self):
-        self.talking, self.buf, self.quiet = False, [], 0
+        self.talking, self.buf, self.quiet, self.cut = False, [], 0, 0
 
     def cb(self, data, frames, t, status):
         x = data[:, 0].copy()
@@ -637,19 +914,53 @@ class Listener:
         if not self.talking:
             self.pre = (self.pre + [x])[-10:]
             if rms > thr:
-                self.talking, self.buf, self.quiet = True, self.pre + [x], 0
+                self.talking, self.buf, self.quiet, self.cut = True, self.pre + [x], 0, 0
+                self.uid += 1
                 state["user_talking"] = True
             else:
                 self.floor = 0.995 * self.floor + 0.005 * rms
             return
         self.buf.append(x)
         self.quiet = self.quiet + 1 if rms < thr * 0.7 else 0
-        if self.quiet > 22 or len(self.buf) > 500:   # ~0.7 s of silence, or 15 s max
+        # a short pause mid-sentence: start transcribing what he's said so far, while he keeps talking
+        if self.quiet == 11 and len(self.buf) - self.cut >= 40:          # ~0.33 s pause after >= 1.2 s of speech
+            ears_q.put(("part", self.uid, np.concatenate(self.buf[self.cut:])))
+            self.cut = len(self.buf)
+        if self.quiet > 18 or len(self.buf) > 500:   # ~0.55 s of silence, or 15 s max
             audio = np.concatenate(self.buf)
+            rest = np.concatenate(self.buf[self.cut:]) if self.cut < len(self.buf) else np.zeros(0, np.float32)
+            uid = self.uid
             self.reset()
             state["user_talking"] = False
             if len(audio) > SAMPLE_RATE * 0.45:
-                jobs.put(("heard", audio))
+                ears_q.put(("end", uid, rest, audio, time.time()))
+
+
+def stt(whisper, audio):
+    """Speech -> text, dropping what the speech model 'imagines' in noise / echo."""
+    if len(audio) < SAMPLE_RATE * 0.25:
+        return ""
+    with STT_LOCK:
+        segs, _ = whisper.transcribe(audio, language="en", beam_size=1, without_timestamps=True,
+                                     condition_on_previous_text=False)
+        segs = [x for x in segs if x.no_speech_prob < 0.55 and x.avg_logprob > -1.0]
+    return " ".join(x.text.strip() for x in segs).strip()
+
+
+def ears_worker(whisper):
+    """Transcribes each phrase as soon as he pauses, so when he stops talking only the last bit is left."""
+    parts = {}
+    while True:
+        kind, uid, *rest = ears_q.get()
+        if kind == "part":
+            parts.setdefault(uid, []).append(stt(whisper, rest[0]))
+            continue
+        last, audio, stopped = rest      # `stopped` = when the silence after his sentence was detected
+        texts = parts.pop(uid, []) + [stt(whisper, last)]
+        for old in [k for k in parts if k < uid]:      # anything left over from a cut-off sentence
+            parts.pop(old, None)
+        text = " ".join(t for t in texts if t).strip()
+        jobs.put(("heard", (text, audio, time.time() - stopped + 0.55)))   # + the silence we waited for
 
 
 def poke_timer():
@@ -702,7 +1013,7 @@ def brain_worker(whisper, client, cam):
     history = list(MEMORY.get("history", []))[-HISTORY_TURNS * 2:]
     while True:
         kind, data = jobs.get()
-        t0 = time.time()
+        t0 = time.time() - (data[2] if kind == "heard" else 0)
         voice_note = ""
         if kind == "heard":
             # gather everything heard so far (if several sentences queued up, handle them together)
@@ -717,13 +1028,8 @@ def brain_worker(whisper, client, cam):
                 else:
                     jobs.put((k2, d2))
                     break
-            texts = []
-            for clip in clips:
-                segs, _ = whisper.transcribe(clip, language="en", beam_size=1, without_timestamps=True,
-                                             condition_on_previous_text=False)
-                # drop what the speech model "imagines" in noise / echo
-                segs = [x for x in segs if x.no_speech_prob < 0.55 and x.avg_logprob > -1.0]
-                t = " ".join(x.text.strip() for x in segs).strip()
+            texts, stt_wait = [], max(c[2] for c in clips)
+            for t, _a, _w in clips:
                 filler = re.fullmatch(r"[\W_]*(okay|ok|yeah|yes|hmm+|uh+|um+|ah+|oh|bye|thank you|thanks)[\W_]*",
                                       t.lower())
                 if filler and time.time() - state.get("spoke_at", 0) < 6:
@@ -734,7 +1040,7 @@ def brain_worker(whisper, client, cam):
             if not texts:
                 continue
             text = " ".join(texts)
-            audio_all = np.concatenate(clips)
+            audio_all = np.concatenate([c[1] for c in clips])
             dur = max(0.5, len(audio_all) / SAMPLE_RATE)
             rms = float(np.sqrt(np.mean(audio_all ** 2)))
             wps = len(text.split()) / dur
@@ -743,7 +1049,7 @@ def brain_worker(whisper, client, cam):
             cues.append("fast" if wps > 3.3 else "slow" if wps < 1.6 else "")
             cues = [c for c in cues if c]
             voice_note = f" (his voice sounded {' and '.join(cues)})" if cues else ""
-            log(f"Heard ({time.time() - t0:.1f}s): {text}{voice_note}")
+            log(f"Heard ({stt_wait:.1f}s after you stopped talking): {text}{voice_note}")
         elif kind == "poke":
             if state["asleep"] or state["dnd"]:
                 continue
@@ -761,8 +1067,16 @@ def brain_worker(whisper, client, cam):
                 continue
             state["convo_until"] = time.time() + CONVO_WINDOW
             push_back_poke()
+        elif kind == "face":
+            if state["asleep"] or state["dnd"]:
+                continue
+            text = (f"(Nobody said anything. On the webcam you've noticed that for a little while he has looked "
+                    f"{FaceReader.WORDS.get(data, data)}. React to it naturally in one short line, like a friend who "
+                    "noticed - ask, comfort, cheer or tease, whatever fits. Don't mention cameras or 'detecting'. "
+                    "If it would be awkward to say anything right now, reply with exactly [skip].)")
         elif kind == "greet":
-            text = "(He just opened you up. Greet him in character, based on what you see.)"
+            text = ("(He just opened you up. Greet him in character based on what you see - you're genuinely happy "
+                    "to see him. If it's late, be soft and sleepy-cute, never grumpy. Don't start with 'Ugh'.)")
         else:
             text = data
 
@@ -788,7 +1102,8 @@ def brain_worker(whisper, client, cam):
             what = f"{USER_NAME} is talking directly to you: {text}"
         else:
             what = text
-        user_text = f"[Time: {time.strftime('%I:%M %p')} | you are {mode}{recent}] {ctx}{what}"
+        look = FACE.now_text() if (FACE and kind in ("heard", "audio", "text")) else ""
+        user_text = f"[Time: {time.strftime('%I:%M %p')} | you are {mode}{recent}] {ctx}{what}{look}"
 
         if BRAIN == "gemini":
             chunks = stream_gemini(client, history, user_text, images)
@@ -799,8 +1114,19 @@ def brain_worker(whisper, client, cam):
 
         t1 = time.time()
         actions = []
+
+        def timed(it, t_start=t0):
+            first = True
+            for c in it:
+                if first:
+                    log(f"(brain's first words arrived after {time.time() - t_start:.1f}s)")
+                    note_brain_speed(time.time() - t1)
+                    first = False
+                yield c
+        chunks = timed(chunks)
         reply = speak_stream(sentences(chunks, actions),
-                             on_first=lambda m: log(f"First words ready after {time.time() - t0:.1f}s"))
+                             on_sound=lambda: log(f"Her voice started {time.time() - t0:.1f}s after you stopped"
+                                                  if kind == "heard" else f"Her voice started after {time.time() - t0:.1f}s"))
         if "skip" in actions and not reply:
             log(f"(she stayed quiet, {time.time() - t0:.1f}s)")
         else:
@@ -831,7 +1157,7 @@ def brain_worker(whisper, client, cam):
             elif act == "hide":
                 ui_actions.put("minimize")
         state["status"] = ("Do not disturb - she only answers to her name" if state["dnd"]
-                           else "Listening... say my name" if ALWAYS_LISTEN else "Ready - click Talk")
+                           else f"Listening... say '{COMPANION_NAME}'" if ALWAYS_LISTEN else "Ready - click Talk")
         if reply or kind != "heard":
             history.append({"role": "user", "text": user_text})
             history.append({"role": "assistant", "text": f"[{state['mood']}] {reply}" if reply else "[skip]"})
@@ -1160,6 +1486,102 @@ class Body:
         return p
 
 
+class DemoRecorder:
+    """Records exactly what her window shows + her voice, for demo videos.
+    Start: create the file record.flag next to companion.py.  Stop: delete it.
+    Output: demo_rec/<time>/frames.avi, voice_*.wav and events.json (what was typed, when she spoke)."""
+    FPS = 25
+
+    def __init__(self):
+        self.on = False
+        self.flag = os.path.join(HERE, "record.flag")
+        self.lock = threading.Lock()
+
+    def check(self, win):
+        say = os.path.join(HERE, "demo_say.txt")       # a scripted message for the demo, as if typed
+        if os.path.exists(say):
+            try:
+                t = open(say, encoding="utf-8").read().strip()
+                os.remove(say)
+                if t:
+                    state["asleep"] = False
+                    if win.mode == "bubble":
+                        ui_actions.put("restore")
+                    self.event("typed", text=t)
+                    jobs.put(("text", t))
+            except OSError:
+                pass
+        want = os.path.exists(self.flag)
+        if want and not self.on:
+            self.start(win)
+        elif self.on and not want:
+            self.stop(win)
+
+    def start(self, win):
+        import cv2
+        self.dir = os.path.join(HERE, "demo_rec", time.strftime("%Y-%m-%d_%H-%M-%S"))
+        os.makedirs(self.dir, exist_ok=True)
+        self.size = None
+        self.vw = None
+        self.cv2 = cv2
+        self.events, self.n_frames, self.n_voice = [], 0, 0
+        self.t0 = time.time()
+        self.on = True
+        state["asleep"] = False
+        if win.mode == "bubble":
+            ui_actions.put("restore")
+        win.set_record_size(True)
+        log(f"(recording demo to {self.dir})")
+
+    def stop(self, win):
+        with self.lock:
+            self.on = False
+            if self.vw is not None:
+                self.vw.release()
+            json.dump({"fps": self.FPS, "size": self.size, "events": self.events},
+                      open(os.path.join(self.dir, "events.json"), "w"), indent=1)
+        win.set_record_size(False)
+        log(f"(demo recording saved: {self.n_frames / self.FPS:.0f}s)")
+
+    def frame(self, img):
+        if not self.on:
+            return
+        with self.lock:
+            if not self.on:
+                return
+            if self.size is None:
+                self.size = img.size
+                self.vw = self.cv2.VideoWriter(os.path.join(self.dir, "frames.avi"),
+                                               self.cv2.VideoWriter_fourcc(*"MJPG"), self.FPS, self.size)
+            if img.size != tuple(self.size):
+                img = img.resize(tuple(self.size), Image.BILINEAR)
+            due = int((time.time() - self.t0) * self.FPS) - self.n_frames
+            if due <= 0:
+                return
+            bgr = np.asarray(img.convert("RGB"))[:, :, ::-1]
+            for _ in range(min(due, 50)):
+                self.vw.write(bgr)
+                self.n_frames += 1
+
+    def event(self, kind, **kw):
+        if self.on:
+            self.events.append(dict(kind=kind, t=round(time.time() - self.t0, 3), **kw))
+
+    def voice(self, path, mood):
+        if not self.on:
+            return
+        try:
+            self.n_voice += 1
+            name = f"voice_{self.n_voice:03d}.wav"
+            shutil.copy(path, os.path.join(self.dir, name))
+            self.event("voice", file=name, mood=mood)
+        except Exception:
+            pass
+
+
+RECORDER = DemoRecorder()
+
+
 class CompanionWindow:
     def __init__(self, root):
         self.root = root
@@ -1238,8 +1660,22 @@ class CompanionWindow:
         t = self.entry.get().strip()
         if t:
             self.entry.delete(0, "end")
+            RECORDER.event("typed", text=t)
             jobs.put(("text", t))
         self.hide_chat()
+
+    def set_record_size(self, big):
+        """Bigger, sharper window while a demo is being recorded."""
+        def do():
+            if big:
+                self._saved = (self.normal_w, self.normal_h, self.normal_pos)
+                self.normal_w, self.normal_h = 480, 600
+                self.normal_pos = (self.sw - 480 - 24, max(10, self.sh - 600 - 60))
+            elif getattr(self, "_saved", None):
+                self.normal_w, self.normal_h, self.normal_pos = self._saved
+            if self.mode == "normal":
+                self.apply_geometry()
+        self.root.after(0, do)
 
     # ---- window modes
     def apply_geometry(self):
@@ -1519,11 +1955,13 @@ class CompanionWindow:
 
         self.photo = ImageTk.PhotoImage(out)
         self.canvas.itemconfigure(self.img_id, image=self.photo)
+        if RECORDER.on and not bubble:
+            RECORDER.frame(out)
         self.root.after(66 if self.mode == "full" else 40, self.animate)
 
 
 def main():
-    log("Waking up...")
+    log(f"Waking {COMPANION_NAME} up...")
     if BRAIN == "ollama":
         try:
             urllib.request.urlopen(OLLAMA_URL + "/api/tags", timeout=5)
@@ -1539,18 +1977,33 @@ def main():
     def boot():
         if TTS_ENGINE == "kokoro":
             kokoro_ready()
-        whisper = WhisperModel(WHISPER_SIZE, device="cpu", compute_type="int8", cpu_threads=4)
+        whisper = WhisperModel(WHISPER_SIZE, device="cpu", compute_type="int8",
+                               cpu_threads=max(4, os.cpu_count() or 4))
+        stt(whisper, np.zeros(SAMPLE_RATE, np.float32))          # warm-up, so the first reply isn't slow
+        if TTS_ENGINE == "kokoro" and kokoro_ready():
+            try:
+                warm = os.path.join(tempfile.gettempdir(), "companion_warm.wav")
+                kokoro_say("Hmm.", "neutral", warm)
+                os.remove(warm)
+            except Exception:
+                pass
+        threading.Thread(target=ears_worker, args=(whisper,), daemon=True, name="ears").start()
+        if TTS_ENGINE == "kokoro":
+            threading.Thread(target=prewarm_voice, daemon=True, name="voice-cache").start()
         cam = Camera()
         time.sleep(0.6)  # let the camera warm up
+        if FACE_READING and cam is not None and cam.cap is not None:
+            global FACE
+            FACE = FaceReader(cam)
         if ALWAYS_LISTEN:
             try:
                 global LISTENER
                 LISTENER = Listener()   # keep a reference! (if it gets garbage-collected the mic driver crashes)
-                log("Always listening - say my name to talk to her.")
+                log(f"Always listening - say '{COMPANION_NAME}' to talk to her.")
             except Exception as e:
                 log(f"Couldn't open the mic for always-listening: {e}")
         threading.Thread(target=poke_timer, daemon=True).start()
-        state["status"] = "Listening... say my name" if ALWAYS_LISTEN else "Ready - click Talk"
+        state["status"] = f"Listening... say '{COMPANION_NAME}'" if ALWAYS_LISTEN else "Ready - click Talk"
         jobs.put(("greet", None))
         brain_worker(whisper, client, cam)
 
@@ -1572,7 +2025,15 @@ def main():
             pass
         root.after(3000, watch_for_update)
 
+    def watch_recorder():
+        try:
+            RECORDER.check(win)
+        except Exception as e:
+            log(f"(recorder: {e})")
+        root.after(500, watch_recorder)
+
     root.after(3000, watch_for_update)
+    root.after(1000, watch_recorder)
     root.mainloop()
     log("Window closed - exiting.")
 
