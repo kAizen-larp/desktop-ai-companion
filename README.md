@@ -123,4 +123,4 @@ AI companions can ease loneliness when people feel heard, but human contact stil
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Copyright © 2026 Kritarth Jain. All rights reserved. The code and character art are public to view, but may not be copied, reused or redistributed without permission. See [LICENSE](LICENSE).
