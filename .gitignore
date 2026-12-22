@@ -8,3 +8,11 @@ voice_model/
 reference.*
 character_new/
 clips_raw/
+voice_cache/
+face_model/
+demo_rec/
+record.flag
+demo_say.txt
+speed_test.json
+character/clips_old/
+character/blink_old/
