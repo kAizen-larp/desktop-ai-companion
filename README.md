@@ -10,6 +10,12 @@ This project is an **embodied, emotionally aware AI companion**. She lives in a 
 
 *Her art is swappable: drop in your own character frames (see [Character art](#character-art)).*
 
+## Where this is going: Kaya
+
+This project and [Kaya](https://github.com/kAizen-larp/kaya) are now one project. Kaya wakes when I clap and say her name, wears the character I made here, and talks through a live voice call.
+
+This repo is where it started. It can still do things Kaya can't yet, like speaking first and reading my mood through the webcam, so I'm keeping it up while I bring those over. New work happens in [Kaya's repo](https://github.com/kAizen-larp/kaya).
+
 ---
 
 ## What it does
@@ -121,7 +127,7 @@ Python · Tkinter · Pillow · OpenCV · sounddevice · NumPy · faster-whisper 
 
 - [x] Reading facial expressions
 - [x] All moods animated
-- [ ] Real lip-sync
+- [x] Real lip-sync (in [Kaya](https://github.com/kAizen-larp/kaya))
 - [ ] A stronger speech-emotion model
 - [ ] Cross-platform window (macOS / Linux)
 - [ ] A small user study
